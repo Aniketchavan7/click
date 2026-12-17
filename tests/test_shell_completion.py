@@ -639,3 +639,77 @@ def test_powershell_format_completion_escapes_help():
     # produced by ZshComplete.
     item = CompletionItem("--at")
     assert pc.format_completion(item) == "plain\n--at\n_"
+
+
+@pytest.mark.parametrize(
+    ("value", "expect"),
+    [
+        ("", []),
+        ("   ", []),
+        (r"mycli sub C:\Users\ann\doc", ["mycli", "sub", r"C:\Users\ann\doc"]),
+        (r"mycli sub C:\Temp\\", ["mycli", "sub", r"C:\Temp\\"]),
+        (r'mycli "C:\Program Files\App"', ["mycli", r"C:\Program Files\App"]),
+        (r"mycli 'C:\Program Files\App'", ["mycli", r"C:\Program Files\App"]),
+        (r"mycli 'it''s a path\file'", ["mycli", r"it's a path\file"]),
+        ("mycli 'backtick` stays literal'", ["mycli", "backtick` stays literal"]),
+        (
+            'mycli "escaped `"quote`" and ""quote"""',
+            ["mycli", 'escaped "quote" and "quote"'],
+        ),
+        ("mycli my` file", ["mycli", "my file"]),
+        (r'mycli "C:\Users\unclosed', ["mycli", r"C:\Users\unclosed"]),
+        (r"mycli 'C:\Users\unclosed", ["mycli", r"C:\Users\unclosed"]),
+        ("mycli trailing`", ["mycli", "trailing"]),
+        ('mycli ""', ["mycli", ""]),
+        ("mycli ''", ["mycli", ""]),
+        (r'mycli --file="C:\My Dir\f"', ["mycli", r"--file=C:\My Dir\f"]),
+    ],
+)
+def test_split_powershell_arg_string(value: str, expect: list[str]) -> None:
+    from click.shell_completion import _split_powershell_arg_string
+
+    assert _split_powershell_arg_string(value) == expect
+
+
+@pytest.mark.usefixtures("_patch_for_completion")
+def test_powershell_complete_preserves_windows_backslashes(runner) -> None:
+    received: list[str] = []
+
+    def complete(ctx, param, incomplete):
+        received.append(incomplete)
+        return [incomplete]
+
+    cli = Group(
+        "mycli",
+        commands=[
+            Command("sub", params=[Argument(["path"], shell_complete=complete)]),
+        ],
+    )
+    result = runner.invoke(
+        cli,
+        env={
+            "_MYCLI_COMPLETE": "powershell_complete",
+            "COMP_WORDS": r"mycli sub C:\Users\ann\doc",
+            "COMP_CWORD": "2",
+        },
+        prog_name="mycli",
+    )
+    assert received == [r"C:\Users\ann\doc"]
+    assert result.output == "plain\nC:\\Users\\ann\\doc\n_\n"
+
+
+@pytest.mark.parametrize(
+    ("prog_name", "expected_quoted"),
+    [
+        ("mycli", "'mycli'"),
+        ("my cli", "'my cli'"),
+        ("it's cli", "'it''s cli'"),
+    ],
+)
+def test_powershell_source_quotes_prog_name(
+    prog_name: str, expected_quoted: str
+) -> None:
+    pc = PowerShellComplete(Command("cli"), {}, prog_name, "_X_COMPLETE")
+    script = pc.source()
+    assert f"-CommandName {expected_quoted}" in script
+    assert f"& {expected_quoted} 2>$null" in script

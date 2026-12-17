@@ -208,8 +208,8 @@ complete --no-files --command %(prog_name)s --arguments \
 # Compatible with Windows PowerShell 5.1+ and PowerShell (pwsh) 7+.
 # Uses Register-ArgumentCompleter -Native, which receives the command AST
 # as parsed by PowerShell. The command text is forwarded verbatim through
-# COMP_WORDS so the Python side can reuse the same shlex-based splitting
-# used by the bash/zsh completers.
+# COMP_WORDS and parsed on the Python side with PowerShell quoting and
+# escaping rules so Windows paths with backslashes are preserved.
 _SOURCE_POWERSHELL = """\
 Register-ArgumentCompleter -Native -CommandName %(prog_name)s -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
@@ -522,8 +522,13 @@ class PowerShellComplete(ShellComplete):
     name: t.ClassVar[str] = "powershell"
     source_template: t.ClassVar[str] = _SOURCE_POWERSHELL
 
+    def source_vars(self) -> _SourceVarsDict:
+        vars = super().source_vars()
+        vars["prog_name"] = "'" + self.prog_name.replace("'", "''") + "'"
+        return vars
+
     def get_completion_args(self) -> tuple[list[str], str]:
-        cwords = split_arg_string(os.environ["COMP_WORDS"])
+        cwords = _split_powershell_arg_string(os.environ["COMP_WORDS"])
         cword = int(os.environ["COMP_CWORD"])
         args = cwords[1:cword]
 
@@ -630,6 +635,75 @@ def split_arg_string(string: str) -> list[str]:
         # the partial token as-is. The quote or escape character is in
         # lex.state, not lex.token.
         out.append(lex.token)
+
+    return out
+
+
+def _split_powershell_arg_string(string: str) -> list[str]:
+    """Split a PowerShell command string into arguments without failing on
+    incomplete input.
+
+    Unlike POSIX :func:`split_arg_string`, backslashes are treated as literal
+    characters so Windows paths are preserved, backticks escape the following
+    character outside single quotes, and doubled quotes escape quotes inside
+    matching quoted strings.
+    """
+    out: list[str] = []
+    token: list[str] = []
+    in_token = False
+    quote: str | None = None
+    i = 0
+    length = len(string)
+
+    while i < length:
+        char = string[i]
+
+        if quote == "'":
+            if char == "'":
+                if i + 1 < length and string[i + 1] == "'":
+                    token.append("'")
+                    i += 2
+                    continue
+                quote = None
+            else:
+                token.append(char)
+        elif quote == '"':
+            if char == "`":
+                if i + 1 < length:
+                    token.append(string[i + 1])
+                    i += 2
+                    continue
+            elif char == '"':
+                if i + 1 < length and string[i + 1] == '"':
+                    token.append('"')
+                    i += 2
+                    continue
+                quote = None
+            else:
+                token.append(char)
+        else:
+            if char.isspace():
+                if in_token:
+                    out.append("".join(token))
+                    token = []
+                    in_token = False
+            elif char in ("'", '"'):
+                quote = char
+                in_token = True
+            elif char == "`":
+                in_token = True
+                if i + 1 < length:
+                    token.append(string[i + 1])
+                    i += 2
+                    continue
+            else:
+                token.append(char)
+                in_token = True
+
+        i += 1
+
+    if in_token:
+        out.append("".join(token))
 
     return out
 
